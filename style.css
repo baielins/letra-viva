@@ -55,11 +55,11 @@ body.following .icon.xl{width:72px;height:72px;font-size:30px;background:#fff;co
 .fhead .icon{color:#fff}
 .meta.c{text-align:center}
 .fhead h2{font-size:17px;font-weight:800;color:#fff}.fhead p{font-size:15px;color:#ffffffd9;font-weight:500}
-.lyrics{flex:1;overflow:hidden;position:relative;margin-top:6px;mask-image:linear-gradient(transparent,#000 9%,#000 86%,transparent);-webkit-mask-image:linear-gradient(transparent,#000 9%,#000 86%,transparent)}
+.lyrics{flex:1;overflow:hidden;position:relative;margin-top:6px}
 .lyrics .inner{position:absolute;left:0;right:0;top:0;transition:transform .6s cubic-bezier(.25,.85,.3,1);will-change:transform}
 .line{font:800 var(--fs)/1.16 var(--font);margin:0 0 .62em;color:#00000099;letter-spacing:-.015em;overflow-wrap:anywhere;transition:color .35s,opacity .35s,filter .35s}
 .line.past{color:#ffffffb8}
-.line.cur{color:#fff;filter:drop-shadow(0 0 16px #ffffff40)}
+.line.cur{color:#fff}
 .w{background-image:linear-gradient(90deg,#fff var(--p,0%),#00000099 var(--p,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
 .line:not(.cur) .w{background:none;color:inherit}
 .ltr{display:block;font:600 var(--tfs)/1.3 var(--font);margin-top:.3em;color:#00000073;letter-spacing:0}
@@ -162,24 +162,23 @@ dialog h3{margin:0 0 12px;font-size:22px}
 
 /* modo dueto: rojo neón = A, azul eléctrico = B, degradado rojo→azul = los dos. Sin traducciones. */
 :root{--ca:#ff3b6b;--cb:#2fb4ff;--cab:#a66bff;--duobg:#0b0b14}
-body.duo.following #bg{background:radial-gradient(90% 45% at 0% 0%,#ff3b6b33,transparent 70%),radial-gradient(90% 45% at 100% 100%,#2fb4ff33,transparent 70%),linear-gradient(180deg,#141224,var(--duobg))}
+body.duo.following #bg{background:var(--duobg)}
 body.duo .ltr{display:none}
 .line.duo-a{--on:var(--ca)}.line.duo-b{--on:var(--cb)}.line.duo-ab{--on:var(--cab)}.line.duo-none{--on:#c9c9d6}
-body.duo .line{color:color-mix(in srgb,var(--on,#fff) 30%,var(--duobg));filter:none}
-body.duo .line.past{color:color-mix(in srgb,var(--on,#fff) 62%,var(--duobg))}
-body.duo .line.cur{color:var(--on,#fff);filter:drop-shadow(0 0 18px color-mix(in srgb,var(--on,#fff) 55%,transparent))}
-body.duo .line.cur .w{background-image:linear-gradient(90deg,var(--on,#fff) var(--p,0%),color-mix(in srgb,var(--on,#fff) 30%,var(--duobg)) var(--p,0%))}
+body.duo .line{color:color-mix(in srgb,var(--on,#fff) 82%,var(--duobg))}
+body.duo .line.past{color:color-mix(in srgb,var(--on,#fff) 58%,var(--duobg))}
+body.duo .line.cur{color:var(--on,#fff)}
+body.duo .line.cur .w{background-image:linear-gradient(90deg,color-mix(in srgb,var(--on,#fff) 55%,#fff) var(--p,0%),var(--on,#fff) var(--p,0%))}
 /* los dos: la letra va de rojo a azul */
-body.duo .line.duo-ab .w,body.duo .line.duo-ab.cur .w{background-image:linear-gradient(90deg,#0000 var(--p,0%),color-mix(in srgb,var(--cab) 30%,var(--duobg)) var(--p,0%)),linear-gradient(90deg,var(--ca),var(--cb));-webkit-background-clip:text;background-clip:text;color:transparent}
-body.duo .line.duo-ab:not(.cur) .w{background-image:linear-gradient(90deg,var(--ca),var(--cb));opacity:.38}
-body.duo .line.duo-ab.past .w{opacity:.72}
+body.duo .line.duo-ab .w,body.duo .line.duo-ab.cur .w{background-image:linear-gradient(90deg,#ffffff70 var(--p,0%),#0000 var(--p,0%)),linear-gradient(90deg,var(--ca),var(--cb));-webkit-background-clip:text;background-clip:text;color:transparent}
+body.duo .line.duo-ab:not(.cur) .w{background-image:linear-gradient(90deg,var(--ca),var(--cb));opacity:.85}
+body.duo .line.duo-ab.past .w{opacity:.6}
 body.duo .chipbtn{background:#ffffff14}
 body.duo #duoChip{background:linear-gradient(90deg,var(--ca),var(--cb));box-shadow:0 4px 18px #a66bff55}
 /* etiqueta de quién canta: píldora de color */
 .line[data-who]::before{content:attr(data-who);display:table;font:800 12px/1 var(--font);letter-spacing:.06em;text-transform:uppercase;margin:0 0 9px;padding:6px 10px;border-radius:999px;color:#fff;background:var(--on,#fff);filter:none}
 .line.duo-ab[data-who]::before{background:linear-gradient(90deg,var(--ca),var(--cb))}
 .line.duo-none[data-who]::before{background:#ffffff26}
-body.duo .line:not(.cur):not(.past)[data-who]::before{opacity:.75}
 body:not(.duo) .line[data-who]::before{display:none}
 .duo-names{display:flex;gap:10px;margin:4px 0 10px}
 .duo-names label{flex:1;display:flex;align-items:center;gap:8px;background:#ffffff12;border-radius:14px;padding:10px 12px;min-width:0}

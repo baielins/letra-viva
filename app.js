@@ -166,7 +166,7 @@ function newSong(item) {
   const artists = (item.artists || (item.show ? [item.show] : [])).map((a) => a.name).join(', ');
   const img = (item.album?.images || item.images || [])[0]?.url || '';
   S.track = { id: item.id, name: item.name, artist: artists, artists: (item.artists || []).map((a) => a.name), mainArtist: item.artists?.[0]?.name || artists, album: item.album?.name || '', img, dur: item.duration_ms };
-  S.lyrics = null; S.plain = null; S.trans = null; S.cur = -1; S.lesson = null;
+  S.lyrics = null; S.plain = null; S.plainSrc = ''; S.trans = null; S.cur = -1; S.lesson = null;
   $('title').textContent = $('ftitle').textContent = $('ltitle').textContent = item.name;
   $('artist').textContent = $('fartist').textContent = artists;
   $('cover').src = img;
@@ -334,7 +334,7 @@ async function loadLyrics(t) {
     $('lyrics').classList.add('scroll');
     return;
   }
-  S.lyrics = parseLRC(data.synced);
+  S.lyrics = parseLRC(data.synced); S.plainSrc = data.plain || '';
   renderLyrics();
   translateLyrics(t);
 }
@@ -377,9 +377,47 @@ const duoNames = () => LS.get('duoNames', ['Mauri', 'Chicha']);
 const normL = (x) => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const duoVoices = (t) => (t.artists.length >= 2 ? t.artists : ['Parte 1', 'Parte 2']);
 
-// Reparto automático: estribillos (líneas que se repiten) → los dos; estrofas → cada artista por turnos,
-// o el artista que se nombra en la estrofa (muchos dicen su nombre al empezar).
-function duoAuto(L, voices, multi) {
+// Quién canta cada línea. 1) Si la letra trae cabeceras ("[Coro: Myke Towers]", "[Verse 2: Central Cee & Dave]"),
+// se usan y se alinean con la letra sincronizada. 2) Si no, se adivina: el estribillo (lo que se repite) es del
+// artista principal, cada estrofa es del artista que se nombra en ella o del siguiente por turnos.
+// El dueño de una línea: número de artista, 'all' (todos), -1 (nadie) o "0+2" (varios).
+function voicesIn(txt, voices) {
+  const t = ' ' + normL(txt) + ' ';
+  return voices.map((v, k) => { const nv = normL(v), first = nv.split(' ')[0];
+    return t.includes(' ' + nv + ' ') || (first.length >= 4 && t.includes(' ' + first + ' ')) ? k : -1; }).filter((k) => k >= 0);
+}
+const ownerOf = (ks, n) => (!ks.length ? null : ks.length === n && n > 1 ? 'all' : ks.length === 1 ? ks[0] : ks.join('+'));
+
+function duoFromHeaders(L, plain, voices) {
+  if (!plain || !/^\s*[[(][^\])]*[\])]\s*$/m.test(plain)) return null;
+  const tagged = []; let cur = null, named = 0;
+  for (const raw of plain.split(/\r?\n/)) {
+    const h = raw.match(/^\s*[[(]([^\])]*)[\])]\s*$/);
+    if (h) {
+      const who = h[1].includes(':') ? h[1].split(':').slice(1).join(':') : '';
+      const ks = who ? voicesIn(who.replace(/&|,|\+| y | and | x | with /gi, ' | '), voices) : [];
+      cur = ownerOf(ks, voices.length); if (cur !== null) named++;
+      continue;
+    }
+    const k = normL(raw); if (k) tagged.push({ k, o: cur });
+  }
+  if (!named) return null;
+  const owners = new Array(L.length).fill(null); let j = 0, hits = 0;
+  L.forEach((l, i) => {
+    const k = normL(l.text); if (!k) return;
+    for (let d = 0; d < 10 && j + d < tagged.length; d++) if (tagged[j + d].k === k) { owners[i] = tagged[j + d].o; j += d + 1; hits++; return; }
+  });
+  if (hits < L.filter((l) => l.text).length * 0.4) return null;
+  // huecos: el dueño de la línea anterior (o de la siguiente)
+  let last = null;
+  owners.forEach((o, i) => { if (o !== null) last = o; else if (L[i].text) owners[i] = last; });
+  let next = null;
+  for (let i = owners.length - 1; i >= 0; i--) { if (owners[i] !== null) next = owners[i]; else if (L[i].text) owners[i] = next ?? 0; }
+  return owners.map((o, i) => (L[i].text ? o ?? 0 : -1));
+}
+
+function duoAuto(L, voices, multi, plain) {
+  if (multi) { const h = duoFromHeaders(L, plain, voices); if (h) return h; }
   const owners = new Array(L.length).fill(-1), cnt = {};
   L.forEach((l) => { const k = normL(l.text); if (k) cnt[k] = (cnt[k] || 0) + 1; });
   const rep = L.map((l) => { const k = normL(l.text); return !!k && cnt[k] > 1; });
@@ -403,32 +441,35 @@ function duoAuto(L, voices, multi) {
   }
   let rot = 0;
   for (const pt of parts) {
+    const named = multi ? voicesIn(pt.lines.map((i) => L[i].text).join(' '), voices) : [];
     let o;
-    if (pt.ch) o = 'all';
-    else {
-      const txt = ' ' + pt.lines.map((i) => normL(L[i].text)).join(' ') + ' ';
-      const hit = multi ? voices.findIndex((v) => { const nv = normL(v), first = nv.split(' ')[0]; return txt.includes(' ' + nv + ' ') || (first.length >= 4 && txt.includes(' ' + first + ' ')); }) : -1;
-      o = hit >= 0 ? hit : rot % voices.length;
-      rot = o + 1;
-    }
+    if (named.length) o = ownerOf(named, voices.length);
+    else if (pt.ch) o = 0; // estribillo: normalmente lo canta el artista principal
+    else o = rot % voices.length;
+    if (typeof o === 'number') rot = o + 1;
     pt.lines.forEach((i) => (owners[i] = o));
   }
   return owners;
 }
 
 function duoState() {
-  const t = S.track, voices = duoVoices(t), key = 'duo_' + t.id;
+  const t = S.track, voices = duoVoices(t), key = 'duo2_' + t.id;
   let st = LS.get(key);
   if (!st || st.owners.length !== S.lyrics.length || st.v !== voices.length) {
     const prefs = LS.get('duoPrefs', {}), A = [], B = [];
     voices.forEach((v, i) => { const m = prefs[v] ?? (i % 2 ? 2 : 1); if (m & 1) A.push(i); if (m & 2) B.push(i); });
-    st = { owners: duoAuto(S.lyrics, voices, t.artists.length >= 2), A, B, v: voices.length };
+    st = { owners: duoAuto(S.lyrics, voices, t.artists.length >= 2, S.plainSrc), A, B, v: voices.length };
     LS.set(key, st);
   }
   return st;
 }
-const duoSave = (st) => LS.set('duo_' + S.track.id, st);
-const duoMask = (st, o) => (o === 'all' ? 3 : o < 0 ? 0 : (st.A.includes(o) ? 1 : 0) | (st.B.includes(o) ? 2 : 0));
+const duoSave = (st) => LS.set('duo2_' + S.track.id, st);
+const duoMask = (st, o) => {
+  if (o === 'all') return 3;
+  const ks = typeof o === 'string' ? o.split('+').map(Number) : o < 0 ? [] : [o];
+  return ks.reduce((m, k) => m | (st.A.includes(k) ? 1 : 0) | (st.B.includes(k) ? 2 : 0), 0);
+};
+const ownerLabel = (o, voices) => (o === 'all' ? 'Todos' : typeof o === 'string' ? o.split('+').map((k) => voices[+k]).join(' & ') : o < 0 ? '—' : voices[o]);
 const MASK_CLS = ['none', 'a', 'b', 'ab'];
 const maskNames = (m) => { const [a, b] = duoNames(); return m === 3 ? `${a} y ${b}` : m === 1 ? a : m === 2 ? b : 'nadie'; };
 
@@ -445,7 +486,7 @@ function applyDuo() {
     if (!on || !S.lyrics[i]?.text) return;
     const o = st.owners[i], m = duoMask(st, o);
     el.classList.add('duo-' + MASK_CLS[m]);
-    if (o !== prevO) el.dataset.who = (o === 'all' ? 'Estribillo' : o < 0 ? '—' : voices[o]) + ' · ' + maskNames(m);
+    if (o !== prevO) el.dataset.who = ownerLabel(o, voices) + ' · ' + maskNames(m);
     prevO = o;
   });
   S.lastY = null; layoutLyrics(true);
@@ -479,7 +520,7 @@ function openDuo() {
 function openPart(i) {
   const st = duoState(), voices = duoVoices(S.track), cur = st.owners[i];
   $('partLine').textContent = S.lyrics[i].text;
-  const choices = [...voices.map((v, k) => [k, v]), ['all', 'Estribillo / los dos'], [-1, 'Nadie (no se canta)']];
+  const choices = [...voices.map((v, k) => [k, v]), ...(voices.length > 1 ? [['all', 'Todos a la vez']] : []), [-1, 'Nadie (no se canta)']];
   $('partOpts').innerHTML = choices.map(([o, label]) => { const m = duoMask(st, o);
     return `<button data-o="${o}" class="${o === cur ? 'sel' : ''}"><span class="dot ${MASK_CLS[m]}"></span><span>${esc(label)}<small>${esc(maskNames(m))}</small></span></button>`; }).join('');
   $('partOpts').querySelectorAll('button').forEach((b) => (b.onclick = () => {
