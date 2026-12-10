@@ -84,7 +84,7 @@ async function api(path, opts = {}, retry = true) {
 
 /* ---------- reloj de la canción (suavizado, sin saltos) ---------- */
 const S = { track: null, playing: false, progress: 0, stamp: 0, duration: 1, deviceId: null, volLock: 0, cmdUntil: 0,
-  lyrics: null, plain: null, trans: null, cur: -1, view: 'now', lineEls: null, lastY: null };
+  lyrics: null, plain: null, trans: null, cur: -1, view: LS.get('view', 'now'), lineEls: null, lastY: null };
 const offset = () => LS.get('offset', 0);
 const rawPos = () => S.progress + (S.playing ? performance.now() - S.stamp : 0);
 const position = () => rawPos() + offset();
@@ -141,6 +141,8 @@ function updatePlayBtn() {
 }
 
 function setIdle(on) {
+  if (!on && S.idle === false) return; // ya estaba mostrando la canción: no repintar
+  S.idle = on;
   $('idle').hidden = !on;
   $('controls').hidden = on || S.view === 'learn';
   if (on) { for (const v of ['now', 'follow', 'learn']) $(v).hidden = true; S.track = null; S.playing = false; }
@@ -148,7 +150,7 @@ function setIdle(on) {
 }
 
 function setView(v) {
-  S.view = v;
+  S.view = v; if (v !== 'learn') LS.set('view', v);
   $('now').hidden = v !== 'now'; $('follow').hidden = v !== 'follow'; $('learn').hidden = v !== 'learn';
   document.body.classList.toggle('following', v === 'follow');
   document.body.classList.toggle('learning', v === 'learn');
@@ -163,20 +165,27 @@ function setView(v) {
 function newSong(item) {
   const artists = (item.artists || (item.show ? [item.show] : [])).map((a) => a.name).join(', ');
   const img = (item.album?.images || item.images || [])[0]?.url || '';
-  S.track = { id: item.id, name: item.name, artist: artists, mainArtist: item.artists?.[0]?.name || artists, album: item.album?.name || '', img, dur: item.duration_ms };
+  S.track = { id: item.id, name: item.name, artist: artists, artists: (item.artists || []).map((a) => a.name), mainArtist: item.artists?.[0]?.name || artists, album: item.album?.name || '', img, dur: item.duration_ms };
   S.lyrics = null; S.plain = null; S.trans = null; S.cur = -1; S.lesson = null;
   $('title').textContent = $('ftitle').textContent = $('ltitle').textContent = item.name;
   $('artist').textContent = $('fartist').textContent = artists;
-  $('cover').src = $('fcover').src = img;
+  $('cover').src = img;
   $('tDur').textContent = fmt(item.duration_ms);
   tint(img);
   renderLyricsMsg('Buscando la letra…');
-  $('tNow').textContent = ''; $('tNext').textContent = '';
   if (S.view === 'learn') setView('now');
   loadLyrics(S.track);
 }
 
 /* color de fondo según la portada */
+function hsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [(h * 60 + 360) % 360, s, l];
+}
 function tint(url) {
   if (!url) return;
   const im = new Image(); im.crossOrigin = 'anonymous';
@@ -188,6 +197,9 @@ function tint(url) {
       for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
       const n = d.length / 4, k = 0.5;
       document.documentElement.style.setProperty('--a1', `rgb(${(r / n) * k | 0},${(g / n) * k | 0},${(b / n) * k | 0})`);
+      // fondo liso como la letra de Spotify: el tono de la portada, poco saturado y de luz media
+      const [h, sat] = hsl(r / n, g / n, b / n);
+      document.documentElement.style.setProperty('--bgc', sat < 0.06 ? '#73739a' : `hsl(${h | 0} ${Math.round(Math.min(Math.max(sat, 0.18), 0.42) * 100)}% 46%)`);
     } catch {}
   };
   im.src = url;
@@ -240,6 +252,18 @@ function bindControls() {
     }, 250);
   };
   $('followBtn').onclick = () => setView('follow');
+  $('ftrack').onclick = (ev) => {
+    const r = $('ftrack').getBoundingClientRect();
+    seekTo(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * S.duration);
+  };
+  $('duoChip').onclick = openDuo;
+  // tocar una línea: en dueto, elegir quién la canta; si no, saltar a ella (como en Spotify)
+  $('lyrics').onclick = (ev) => {
+    const line = ev.target.closest('.line[data-i]'); if (!line || !S.lyrics) return;
+    const i = +line.dataset.i;
+    if (LS.get('duoOn', false)) openPart(i);
+    else if (S.lyrics[i].text) seekTo(Math.max(0, S.lyrics[i].t - 300));
+  };
   $('closeFollow').onclick = () => setView('now');
   $('learnBtn').onclick = $('learnBtn2').onclick = () => setView('learn');
   $('closeLearn').onclick = () => setView('now');
@@ -319,11 +343,19 @@ function renderLyricsMsg(msg) { S.lyrics = null; S.lineEls = null; $('lyrics').c
 
 function renderLyrics() {
   $('lyrics').classList.remove('scroll');
-  const html = S.lyrics.map((l, i) => `<p class="line" data-i="${i}">${l.words.length ? l.words.map((w) => `<span class="w">${esc(w.w)}</span>`).join(' ') : '<span class="dots">♪ ♪ ♪</span>'}</p>`).join('');
+  const html = S.lyrics.map((l, i) => `<p class="line" data-i="${i}">${l.words.length ? l.words.map((w) => `<span class="w">${esc(w.w)}</span>`).join(' ') : '<span class="dots">♪</span>'}<span class="ltr"></span></p>`).join('');
   $('lyrics').innerHTML = `<div class="inner">${html}</div>`;
   S.lineEls = [...$('lyrics').querySelectorAll('.line')];
   S.cur = -1; S.lastY = null;
+  $('lyrics').classList.toggle('notr', !LS.get('trOn', true));
+  fillTranslations();
+  applyDuo();
   layoutLyrics(true);
+}
+function fillTranslations() {
+  if (!S.lineEls || !S.trans) return;
+  S.lineEls.forEach((el, i) => { const t = S.trans.lines[i]; el.querySelector('.ltr').textContent = t && S.lyrics[i].text && t.toLowerCase() !== S.lyrics[i].text.toLowerCase() ? t : ''; });
+  S.lastY = null; layoutLyrics(true);
 }
 
 // coloca la línea actual a ~38 % de la altura; solo se mueve cuando cambia de línea
@@ -332,7 +364,7 @@ function layoutLyrics(instant) {
   const el = S.lineEls[Math.max(0, S.cur)]; if (!el) return;
   const box = $('lyrics').clientHeight; if (!box) return;
   const inner = $('lyrics').firstElementChild;
-  const y = Math.round(box * 0.38 - el.offsetTop - el.offsetHeight / 2);
+  const y = Math.round(box * 0.36 - el.offsetTop - el.offsetHeight / 2);
   if (y === S.lastY) return;
   S.lastY = y;
   if (instant) inner.style.transition = 'none';
@@ -340,20 +372,152 @@ function layoutLyrics(instant) {
   if (instant) { void inner.offsetHeight; inner.style.transition = ''; }
 }
 
+/* ---------- modo dueto ---------- */
+const duoNames = () => LS.get('duoNames', ['Mauri', 'Chicha']);
+const normL = (x) => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const duoVoices = (t) => (t.artists.length >= 2 ? t.artists : ['Parte 1', 'Parte 2']);
+
+// Reparto automático: estribillos (líneas que se repiten) → los dos; estrofas → cada artista por turnos,
+// o el artista que se nombra en la estrofa (muchos dicen su nombre al empezar).
+function duoAuto(L, voices, multi) {
+  const owners = new Array(L.length).fill(-1), cnt = {};
+  L.forEach((l) => { const k = normL(l.text); if (k) cnt[k] = (cnt[k] || 0) + 1; });
+  const rep = L.map((l) => { const k = normL(l.text); return !!k && cnt[k] > 1; });
+  const segs = []; let cur = [];
+  const close = () => { if (cur.length) segs.push(cur); cur = []; };
+  L.forEach((l, i) => {
+    if (!l.text) { close(); return; }
+    if (cur.length) {
+      const pv = cur[cur.length - 1];
+      if (l.t - L[pv].t > 9000) close();
+      else if (rep[i] !== rep[pv] && rep[i] === rep[i + 1]) close();
+    }
+    cur.push(i);
+  });
+  close();
+  const parts = [];
+  for (const sg of segs) {
+    const ch = sg.filter((i) => rep[i]).length / sg.length >= 0.5;
+    if (!ch && sg.length > 16) for (let k = 0; k < sg.length; k += 8) parts.push({ lines: sg.slice(k, k + 8), ch });
+    else parts.push({ lines: sg, ch });
+  }
+  let rot = 0;
+  for (const pt of parts) {
+    let o;
+    if (pt.ch) o = 'all';
+    else {
+      const txt = ' ' + pt.lines.map((i) => normL(L[i].text)).join(' ') + ' ';
+      const hit = multi ? voices.findIndex((v) => { const nv = normL(v), first = nv.split(' ')[0]; return txt.includes(' ' + nv + ' ') || (first.length >= 4 && txt.includes(' ' + first + ' ')); }) : -1;
+      o = hit >= 0 ? hit : rot % voices.length;
+      rot = o + 1;
+    }
+    pt.lines.forEach((i) => (owners[i] = o));
+  }
+  return owners;
+}
+
+function duoState() {
+  const t = S.track, voices = duoVoices(t), key = 'duo_' + t.id;
+  let st = LS.get(key);
+  if (!st || st.owners.length !== S.lyrics.length || st.v !== voices.length) {
+    const prefs = LS.get('duoPrefs', {}), A = [], B = [];
+    voices.forEach((v, i) => { const m = prefs[v] ?? (i % 2 ? 2 : 1); if (m & 1) A.push(i); if (m & 2) B.push(i); });
+    st = { owners: duoAuto(S.lyrics, voices, t.artists.length >= 2), A, B, v: voices.length };
+    LS.set(key, st);
+  }
+  return st;
+}
+const duoSave = (st) => LS.set('duo_' + S.track.id, st);
+const duoMask = (st, o) => (o === 'all' ? 3 : o < 0 ? 0 : (st.A.includes(o) ? 1 : 0) | (st.B.includes(o) ? 2 : 0));
+const MASK_CLS = ['none', 'a', 'b', 'ab'];
+const maskNames = (m) => { const [a, b] = duoNames(); return m === 3 ? `${a} y ${b}` : m === 1 ? a : m === 2 ? b : 'nadie'; };
+
+function applyDuo() {
+  const on = !!LS.get('duoOn', false) && !!S.lyrics && !!S.lineEls;
+  document.body.classList.toggle('duo', on);
+  $('duoChip').setAttribute('aria-pressed', on);
+  if (!S.lineEls) return;
+  const st = on ? duoState() : null, voices = on ? duoVoices(S.track) : [];
+  let prevO = null;
+  S.lineEls.forEach((el, i) => {
+    el.classList.remove('duo-a', 'duo-b', 'duo-ab', 'duo-none');
+    delete el.dataset.who;
+    if (!on || !S.lyrics[i]?.text) return;
+    const o = st.owners[i], m = duoMask(st, o);
+    el.classList.add('duo-' + MASK_CLS[m]);
+    if (o !== prevO) el.dataset.who = (o === 'all' ? 'Estribillo' : o < 0 ? '—' : voices[o]) + ' · ' + maskNames(m);
+    prevO = o;
+  });
+  S.lastY = null; layoutLyrics(true);
+}
+
+function openDuo() {
+  if (!S.lyrics) { toast('Para el dueto hace falta la letra sincronizada de la canción.'); return; }
+  const st = duoState(), voices = duoVoices(S.track), [na, nb] = duoNames();
+  $('nameA').value = na; $('nameB').value = nb;
+  const draw = () => {
+    const [a, b] = duoNames();
+    $('duoArtists').innerHTML = voices.map((v, i) => `<div class="arow"><span class="aname">${esc(v)}</span>
+      <button class="pick a ${st.A.includes(i) ? 'on' : ''}" data-i="${i}" data-p="A" aria-pressed="${st.A.includes(i)}">${esc(a)}</button>
+      <button class="pick b ${st.B.includes(i) ? 'on' : ''}" data-i="${i}" data-p="B" aria-pressed="${st.B.includes(i)}">${esc(b)}</button></div>`).join('');
+    $('duoArtists').querySelectorAll('.pick').forEach((btn) => (btn.onclick = () => {
+      const arr = st[btn.dataset.p], i = +btn.dataset.i, k = arr.indexOf(i);
+      if (k >= 0) arr.splice(k, 1); else arr.push(i);
+      duoSave(st);
+      if (S.track.artists.length >= 2) { const pr = LS.get('duoPrefs', {}); pr[voices[i]] = (st.A.includes(i) ? 1 : 0) | (st.B.includes(i) ? 2 : 0); LS.set('duoPrefs', pr); }
+      draw();
+    }));
+  };
+  const saveNames = () => { LS.set('duoNames', [$('nameA').value.trim() || 'Rojo', $('nameB').value.trim() || 'Azul']); draw(); };
+  $('nameA').oninput = $('nameB').oninput = saveNames;
+  draw();
+  $('duoGo').onclick = () => { LS.set('duoOn', true); $('duoDlg').close(); applyDuo(); };
+  $('duoOff').onclick = () => { LS.set('duoOn', false); $('duoDlg').close(); applyDuo(); };
+  $('duoDlg').showModal();
+}
+
+function openPart(i) {
+  const st = duoState(), voices = duoVoices(S.track), cur = st.owners[i];
+  $('partLine').textContent = S.lyrics[i].text;
+  const choices = [...voices.map((v, k) => [k, v]), ['all', 'Estribillo / los dos'], [-1, 'Nadie (no se canta)']];
+  $('partOpts').innerHTML = choices.map(([o, label]) => { const m = duoMask(st, o);
+    return `<button data-o="${o}" class="${o === cur ? 'sel' : ''}"><span class="dot ${MASK_CLS[m]}"></span><span>${esc(label)}<small>${esc(maskNames(m))}</small></span></button>`; }).join('');
+  $('partOpts').querySelectorAll('button').forEach((b) => (b.onclick = () => {
+    const o = b.dataset.o === 'all' ? 'all' : +b.dataset.o;
+    if ($('partAll').checked) {
+      // la estrofa: líneas seguidas con el mismo dueño, sin cruzar huecos
+      let a = i, z = i;
+      while (a > 0 && S.lyrics[a - 1].text && st.owners[a - 1] === cur) a--;
+      while (z < S.lyrics.length - 1 && S.lyrics[z + 1].text && st.owners[z + 1] === cur) z++;
+      for (let k = a; k <= z; k++) st.owners[k] = o;
+    } else st.owners[i] = o;
+    duoSave(st); $('partDlg').close(); applyDuo();
+  }));
+  $('partSeek').onclick = () => { $('partDlg').close(); seekTo(Math.max(0, S.lyrics[i].t - 300)); };
+  $('partClose').onclick = () => $('partDlg').close();
+  $('partDlg').showModal();
+}
+
+function seekTo(to) {
+  const before = rawPos();
+  control('saltar a otro punto', (noDev) => api(`/me/player/seek?position_ms=${Math.round(to)}${!noDev && dev() ? '&' + dev() : ''}`, { method: 'PUT' }),
+    () => { setClock(to, S.playing); S.cur = -1; }, () => setClock(before, S.playing));
+}
+
 /* ---------- traducción ---------- */
-async function gtx(text) {
-  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=es&dt=t&q=' + encodeURIComponent(text));
+async function gtx(text, tl = 'es') {
+  const r = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=` + encodeURIComponent(text));
   if (!r.ok) throw new Error('gtx ' + r.status);
   const j = await r.json();
   return { text: (j[0] || []).map((s) => s[0] || '').join(''), lang: j[2] };
 }
-async function mymemory(text) {
-  const r = await fetch('https://api.mymemory.translated.net/get?' + new URLSearchParams({ q: text.slice(0, 480), langpair: 'en|es' }));
+async function mymemory(text, tl = 'es') {
+  const r = await fetch('https://api.mymemory.translated.net/get?' + new URLSearchParams({ q: text.slice(0, 480), langpair: tl === 'es' ? 'en|es' : 'es|en' }));
   const j = await r.json();
   return j.responseData?.translatedText || '';
 }
 
-async function translateLines(lines) {
+async function translateLines(lines, tl = 'es') {
   const out = new Array(lines.length).fill('');
   let chunk = [], size = 0, lang = null;
   const flush = async () => {
@@ -361,12 +525,12 @@ async function translateLines(lines) {
     const idx = chunk.map((c) => c.i), txt = chunk.map((c) => c.s).join('\n');
     chunk = []; size = 0;
     try {
-      const res = await gtx(txt); lang ||= res.lang;
+      const res = await gtx(txt, tl); lang ||= res.lang;
       const parts = res.text.split('\n');
       if (parts.length === idx.length) { idx.forEach((k, n) => (out[k] = parts[n].trim())); return; }
-      for (const k of idx) out[k] = (await gtx(lines[k])).text.trim();
+      for (const k of idx) out[k] = (await gtx(lines[k], tl)).text.trim();
     } catch {
-      for (const k of idx) { try { out[k] = await mymemory(lines[k]); } catch {} }
+      for (const k of idx) { try { out[k] = await mymemory(lines[k], tl); } catch {} }
     }
   };
   for (let i = 0; i < lines.length; i++) {
@@ -379,19 +543,22 @@ async function translateLines(lines) {
 }
 
 async function translateLyrics(t) {
-  if (!LS.get('trOn', true) || !S.lyrics) { $('tNow').textContent = ''; return; }
-  const key = 'tr_' + t.id;
+  if (!S.lyrics) return;
+  const key = 'tr2_' + t.id;
   let tr = LS.get(key);
   if (!tr) {
-    $('tNow').textContent = 'Traduciendo…';
-    const res = await translateLines(S.lyrics.map((l) => l.text));
+    const texts = S.lyrics.map((l) => l.text);
+    let res = await translateLines(texts);
+    // canción en castellano → traducir al inglés para aprender al revés
+    if (res.lang === 'es') { const en = await translateLines(texts, 'en'); res = { out: en.out, lang: 'es' }; }
     tr = { lines: res.out, lang: res.lang };
     if (res.out.some(Boolean)) LS.set(key, tr);
   }
   if (!S.track || S.track.id !== t.id) return;
   S.trans = tr;
-  S.transShown = -2;
-  if (tr.lang === 'es') $('tNow').textContent = 'La canción ya está en castellano.';
+  $('trChip').hidden = false;
+  $('trChip').querySelector('.lbl').textContent = tr.lang === 'es' ? 'Inglés' : 'Traducir';
+  fillTranslations();
 }
 
 /* ---------- aprender ---------- */
@@ -400,24 +567,31 @@ async function openLearn() {
   if (!S.track) return;
   const lines = S.lyrics ? S.lyrics.map((l) => l.text) : S.plain;
   if (!lines) { body.innerHTML = '<p class="msg">Todavía no tengo la letra de esta canción.</p>'; return; }
-  if (S.trans?.lang === 'es') { body.innerHTML = '<p class="msg">Esta canción ya está en castellano 🙂 Pon una en inglés para aprender.</p>'; return; }
   if (S.lesson && S.lesson.id === S.track.id) { renderLearnTab(currentTab()); return; }
   body.innerHTML = '<div class="spin"></div><p class="msg" id="lprog" style="padding-top:0">Preparando la lección…</p>';
   const id = S.track.id;
-  let trLines = S.trans?.lines;
-  if (!trLines && S.lyrics) { try { trLines = (await translateLines(lines)).out; } catch {} }
+  let trLines = S.trans?.lines, lang = S.trans?.lang;
+  if (!trLines) {
+    try {
+      const r = await translateLines(lines); trLines = r.out; lang = r.lang;
+      if (lang === 'es') trLines = (await translateLines(lines, 'en')).out;
+    } catch {}
+  }
+  if (!S.track || S.track.id !== id) return;
+  if (lang === 'es') { S.lesson = { id, phrase: { es: lines, en: trLines || [] } }; renderLearnTab(currentTab()); return; }
   const lesson = await Learn.build(S.track, lines, trLines, (d, n) => { const p = $('lprog'); if (p) p.textContent = `Preparando la lección… ${d}/${n} palabras`; });
   if (!S.track || S.track.id !== id) return;
-  S.lesson = { id, ...lesson };
+  S.lesson = { id, trLines: trLines || [], ...lesson };
   renderLearnTab(currentTab());
 }
-const currentTab = () => document.querySelector('.tab.on')?.dataset.tab || 'vocab';
+const currentTab = () => document.querySelector('.tab.on')?.dataset.tab || 'path';
 function renderLearnTab(tab) {
   if (!S.lesson) return;
   const el = $('lbody'); el.scrollTop = 0;
+  if (S.lesson.phrase) { if (tab === 'path') Learn.renderCourse(el, null, S.track.id, [], S.lesson.phrase); else Learn.renderPhrases(el, S.lesson.phrase); return; }
   if (tab === 'expr') Learn.renderExpr(el, S.lesson);
-  else if (tab === 'quiz') Learn.renderQuiz(el, S.lesson);
-  else Learn.renderVocab(el, S.lesson);
+  else if (tab === 'vocab') Learn.renderVocab(el, S.lesson);
+  else Learn.renderCourse(el, S.lesson, S.track.id, S.lesson.trLines || []);
 }
 
 /* ---------- bucle de animación ---------- */
@@ -435,8 +609,9 @@ function frame() {
   if (!S.track) return;
   const pos = position(), real = rawPos();
   const pct = Math.min(100, (real / S.duration) * 100) + '%';
-  $('prog').style.width = $('fprog').style.width = pct;
-  $('tCur').textContent = fmt(real);
+  $('prog').style.width = $('fprog').style.width = $('fknob').style.left = pct;
+  $('tCur').textContent = $('fCur').textContent = fmt(real);
+  $('fLeft').textContent = '-' + fmt(S.duration - real);
   if (!S.lyrics || !S.lineEls || S.view !== 'follow') return;
   const i = currentLine(pos);
   if (i !== S.cur) {
@@ -454,18 +629,12 @@ function frame() {
       spans[k].style.setProperty('--p', p.toFixed(1) + '%');
     }
   }
-  if (S.trans && S.trans.lang !== 'es' && S.transShown !== i) {
-    S.transShown = i;
-    const find = (from) => { for (let k = from; k < S.lyrics.length; k++) if (S.trans.lines[k]) return S.trans.lines[k]; return ''; };
-    $('tNow').textContent = i >= 0 ? (S.trans.lines[i] || (S.lyrics[i].text ? '' : '♪')) : '';
-    $('tNext').textContent = find(i + 1);
-  }
 }
 
 /* ---------- menú ---------- */
 function bindMenu() {
   const root = document.documentElement.style;
-  const fs = LS.get('fs2', 42), ts = LS.get('ts', 27);
+  const fs = LS.get('fs3', 28), ts = LS.get('ts3', 18);
   root.setProperty('--fs', fs + 'px'); root.setProperty('--tfs', ts + 'px');
   $('fsize').value = fs; $('tsize').value = ts;
   const showOff = () => ($('offVal').textContent = (offset() / 1000).toFixed(2).replace('.', ',') + ' s');
@@ -475,12 +644,14 @@ function bindMenu() {
   $('offMinus').onclick = () => { LS.set('offset', offset() - 250); showOff(); };
   $('offPlus').onclick = () => { LS.set('offset', offset() + 250); showOff(); };
   $('trOn').checked = LS.get('trOn', true);
-  $('trOn').onchange = () => { LS.set('trOn', $('trOn').checked); S.trans = null; $('tNow').textContent = ''; $('tNext').textContent = ''; if (S.track) translateLyrics(S.track); };
-  $('fsize').oninput = () => { LS.set('fs2', +$('fsize').value); root.setProperty('--fs', $('fsize').value + 'px'); S.lastY = null; layoutLyrics(true); };
-  $('tsize').oninput = () => { LS.set('ts', +$('tsize').value); root.setProperty('--tfs', $('tsize').value + 'px'); };
+  const setTr = (on) => { LS.set('trOn', on); $('trOn').checked = on; $('trChip').setAttribute('aria-pressed', on); $('lyrics').classList.toggle('notr', !on); S.lastY = null; layoutLyrics(true); };
+  $('trOn').onchange = () => setTr($('trOn').checked);
+  $('trChip').setAttribute('aria-pressed', LS.get('trOn', true));
+  $('trChip').onclick = () => setTr(!LS.get('trOn', true));
+  $('fsize').oninput = () => { LS.set('fs3', +$('fsize').value); root.setProperty('--fs', $('fsize').value + 'px'); S.lastY = null; layoutLyrics(true); };
+  $('tsize').oninput = () => { LS.set('ts3', +$('tsize').value); root.setProperty('--tfs', $('tsize').value + 'px'); S.lastY = null; layoutLyrics(true); };
   $('logout').onclick = () => { LS.del('tok'); $('menu').close(); clearTimeout(pollTimer); show('login'); };
-  // tocar el título en modo seguir también abre el menú
-  $('ftitle').onclick = $('menuBtn').onclick;
+  $('menuBtn2').onclick = $('menuBtn').onclick;
 }
 
 /* ---------- arranque ---------- */

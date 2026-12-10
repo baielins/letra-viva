@@ -15,7 +15,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <div id="bg" aria-hidden="true"></div>
@@ -65,19 +65,22 @@
     <button class="big alt" id="learnBtn">📚 Aprender inglés con esta canción</button>
   </div>
 
-  <!-- Seguir canción: portada arriba, letra en medio, traducción abajo -->
+  <!-- Seguir canción (estilo letra de Spotify) -->
   <div id="follow" class="follow-view" hidden>
     <div class="fhead">
-      <img id="fcover" alt="">
-      <div class="meta"><h2 id="ftitle"></h2><p id="fartist"></p></div>
-      <button class="icon pill" id="learnBtn2" aria-label="Aprender con esta canción">📚</button>
-      <button class="icon pill" id="closeFollow" aria-label="Cerrar">✕</button>
+      <button class="icon" id="closeFollow" aria-label="Cerrar"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l7 7 7-7"/></svg></button>
+      <div class="meta c"><h2 id="ftitle"></h2><p id="fartist"></p></div>
+      <button class="icon" id="menuBtn2" aria-label="Opciones">⋯</button>
     </div>
-    <div class="fprog"><div id="fprog"></div></div>
     <div id="lyrics" class="lyrics" aria-live="off"></div>
-    <div class="trans" id="trans">
-      <p id="tNow" class="tnow"></p>
-      <p id="tNext" class="tnext"></p>
+    <div class="chips">
+      <button class="chipbtn" id="trChip" aria-pressed="true"><span class="ico">文A</span> <span class="lbl">Traducir</span></button>
+      <button class="chipbtn" id="duoChip" aria-pressed="false"><span class="ico">🎤</span> Dueto</button>
+      <button class="chipbtn" id="learnBtn2"><span class="ico">📚</span> Aprender</button>
+    </div>
+    <div class="fbar">
+      <div class="ftrack" id="ftrack"><div id="fprog"></div><div id="fknob"></div></div>
+      <div class="ftimes"><span id="fCur">0:00</span><span id="fLeft">-0:00</span></div>
     </div>
   </div>
 
@@ -88,9 +91,9 @@
       <div class="meta"><p class="tlabel">Aprender inglés con</p><h2 id="ltitle"></h2></div>
     </div>
     <div class="tabs" role="tablist">
-      <button class="tab on" data-tab="vocab" role="tab">Palabras</button>
+      <button class="tab on" data-tab="path" role="tab">Lecciones</button>
+      <button class="tab" data-tab="vocab" role="tab">Palabras</button>
       <button class="tab" data-tab="expr" role="tab">Expresiones</button>
-      <button class="tab" data-tab="quiz" role="tab">Practicar</button>
     </div>
     <div id="lbody" class="lbody"></div>
   </div>
@@ -109,8 +112,8 @@
 <!-- Menú -->
 <dialog id="menu">
   <h3>Opciones</h3>
-  <label class="row">Tamaño de la letra <input type="range" id="fsize" min="28" max="64" step="1"></label>
-  <label class="row">Tamaño de la traducción <input type="range" id="tsize" min="18" max="40" step="1"></label>
+  <label class="row">Tamaño de la letra <input type="range" id="fsize" min="20" max="48" step="1"></label>
+  <label class="row">Tamaño de la traducción <input type="range" id="tsize" min="13" max="32" step="1"></label>
   <label class="row">Ajuste de sincronización <span><button class="mini" id="offMinus">−0,25 s</button> <b id="offVal">0,00 s</b> <button class="mini" id="offPlus">+0,25 s</button></span></label>
   <label class="row">Traducción <input type="checkbox" id="trOn" checked></label>
   <p class="small">El volumen solo llega hasta el máximo de Spotify: el iPhone no deja que otra app lo supere.</p>
@@ -118,8 +121,30 @@
   <div class="row2"><button class="mini" id="logout">Cerrar sesión</button><button class="mini" id="closeMenu">Listo</button></div>
 </dialog>
 
+<!-- Dueto: quién es quién -->
+<dialog id="duoDlg">
+  <h3>🎤 Modo dueto</h3>
+  <div class="duo-names">
+    <label><span class="dot a"></span><input id="nameA" maxlength="12" aria-label="Nombre rojo" autocomplete="off"></label>
+    <label><span class="dot b"></span><input id="nameB" maxlength="12" aria-label="Nombre azul" autocomplete="off"></label>
+  </div>
+  <p class="small">¿Qué cantantes es cada uno? Podéis ser varios. Si los dos elegís el mismo, sale en morado.</p>
+  <div id="duoArtists"></div>
+  <p class="small">Las partes las reparto yo por estrofas (los estribillos, a los dos). Si alguna no cuadra, toca esa línea mientras cantáis y cámbiala.</p>
+  <div class="duo-btns"><button class="big alt" id="duoOff">Quitar dueto</button><button class="big" id="duoGo" autofocus>¡A cantar!</button></div>
+</dialog>
+
+<!-- Dueto: quién canta esta línea -->
+<dialog id="partDlg">
+  <h3>¿Quién canta esto?</h3>
+  <p class="qline" id="partLine"></p>
+  <div class="parts" id="partOpts"></div>
+  <label class="row">Cambiar toda la estrofa <input type="checkbox" id="partAll" checked></label>
+  <div class="duo-btns"><button class="big alt" id="partSeek">▶ Ir aquí</button><button class="big alt" id="partClose" autofocus>Cerrar</button></div>
+</dialog>
+
 <div id="toast" role="status" hidden></div>
-<script src="learn.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="learn.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

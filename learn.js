@@ -247,5 +247,207 @@
     draw(false);
   }
 
-  window.Learn = { build, analyze, renderVocab, renderExpr, renderQuiz };
+
+  // ================= Lecciones estilo Duolingo =================
+  const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const escRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const FILL_ES = ['casa', 'tiempo', 'noche', 'dinero', 'amigo', 'correr', 'sentir', 'ciudad', 'fuego', 'calle', 'coche', 'hablar', 'mirar', 'vida'];
+  const FILL_EN = ['house', 'time', 'night', 'money', 'friend', 'run', 'feel', 'city', 'fire', 'street', 'car', 'talk', 'look', 'life'];
+  const short = (t) => String(t).split(/\s*[;(]/)[0].trim();
+
+  function makeItems(L) {
+    const seen = new Set(), items = [];
+    const add = (o) => {
+      if (!o.tr || !o.w) return;
+      const k = short(o.tr).toLowerCase();
+      if (!k || seen.has(k) || k === o.w.toLowerCase()) return;
+      seen.add(k); items.push({ ...o, tr: short(o.tr) });
+    };
+    const v = L.vocab.map((x) => ({ w: x.w, tr: x.tr, lineEn: x.lineEn, lineEs: x.lineEs, kind: group(x.pos).replace(/s$/, '').replace('Otras palabra', 'Palabra') }));
+    const sl = L.slang.map((x) => ({ w: x.w, tr: x.es, lineEn: x.lineEn, lineEs: x.lineEs, kind: 'Jerga', note: x.en }));
+    const ph = L.phr.filter((x) => x.es).map((x) => ({ w: x.w, tr: x.es, lineEn: x.lineEn, lineEs: x.lineEs, kind: 'Phrasal verb' }));
+    // mezcla: 3 palabras, 1 jerga o expresión…
+    const extra = [...sl, ...ph];
+    let i = 0;
+    for (const x of v) { add(x); if (++i % 3 === 0 && extra.length) add(extra.shift()); }
+    extra.forEach(add);
+    return items.slice(0, 24);
+  }
+
+  function makeCourse(L) {
+    const items = makeItems(L);
+    const n = Math.max(1, Math.min(6, Math.ceil(items.length / 4)));
+    const per = Math.ceil(items.length / n);
+    const lessons = [];
+    for (let k = 0; k < n; k++) { const part = items.slice(k * per, (k + 1) * per); if (part.length) lessons.push(part); }
+    return { items, lessons };
+  }
+
+  function opts(correct, pool, filler) {
+    const o = [correct], low = (x) => String(x).toLowerCase();
+    for (const p of shuffle(pool.filter((x) => x && low(x) !== low(correct)))) { if (o.length >= 4) break; if (!o.some((y) => low(y) === low(p))) o.push(p); }
+    for (const f of shuffle([...filler])) { if (o.length >= 4) break; if (!o.some((y) => low(y) === low(f))) o.push(f); }
+    return shuffle(o);
+  }
+
+  function exercise(type, it, all, lineTrs) {
+    if (type === 'meaning') return { type, title: '¿Qué significa?', big: it.w, line: it.lineEn, mark: it.w, answer: it.tr, options: opts(it.tr, all.map((x) => x.tr), FILL_ES) };
+    if (type === 'reverse') return { type, title: '¿Cómo se dice en inglés?', big: it.tr, answer: it.w, options: opts(it.w, all.map((x) => x.w), FILL_EN) };
+    if (type === 'fill') {
+      const re = new RegExp(`\\b${escRe(it.w)}\\b`, 'i');
+      if (!it.lineEn || !re.test(it.lineEn)) return null;
+      return { type, title: 'Completa la frase de la canción', line: it.lineEn.replace(re, '_____'), sub: it.lineEs, answer: it.w, options: opts(it.w, all.map((x) => x.w), FILL_EN) };
+    }
+    if (type === 'phrase') {
+      const pool = [...new Set(lineTrs.filter((t) => t && t !== it.lineEs))];
+      if (!it.lineEs || pool.length < 3) return null;
+      return { type, title: '¿Qué significa esta frase?', line: it.lineEn, mark: it.w, answer: it.lineEs, options: opts(it.lineEs, pool, []) };
+    }
+    return null;
+  }
+  const anyOf = (types, it, all, tr) => { for (const t of types) { const e = exercise(t, it, all, tr); if (e) return e; } return exercise('meaning', it, all, tr); };
+
+  function lessonSteps(lessonItems, all, tr) {
+    const steps = [], later = [];
+    for (const it of lessonItems) {
+      steps.push({ type: 'intro', it }, exercise('meaning', it, all, tr));
+      later.push(anyOf(shuffle(['fill', 'phrase', 'reverse']), it, all, tr));
+    }
+    return [...steps, ...shuffle(later)];
+  }
+  function examSteps(all, tr) {
+    return shuffle([...all]).slice(0, 10).map((it) => anyOf(shuffle(['meaning', 'reverse', 'fill', 'phrase']), it, all, tr));
+  }
+
+  const progKey = (id) => 'prog_' + id;
+  const getProg = (id) => LSget(progKey(id)) || { done: [], exam: 0, xp: 0 };
+
+  // canciones en castellano: aprender inglés con frases de la canción (ES → EN)
+  function makePhraseCourse(P) {
+    const seen = new Set(), items = [];
+    P.es.forEach((es, i) => {
+      const en = (P.en[i] || '').trim(), k = (es || '').toLowerCase().trim();
+      if (!es || !en || seen.has(k) || es.length < 10 || es.length > 90 || en.toLowerCase() === k) return;
+      seen.add(k); items.push({ w: es, tr: en, kind: 'Frase', short: es.split(/\s+/).slice(0, 3).join(' ') + '…' });
+    });
+    const its = items.slice(0, 24), n = Math.max(1, Math.min(6, Math.ceil(its.length / 4)));
+    const lessons = [...Array(n)].map((_, k) => its.slice(Math.round((k * its.length) / n), Math.round(((k + 1) * its.length) / n))).filter((l) => l.length);
+    return { items: its, lessons };
+  }
+  const EN_FILL = ['you', 'love', 'night', 'baby', 'want', 'never', 'always', 'heart', 'money', 'girl', 'time', 'feel'];
+  function phraseEx(type, it, all) {
+    const others = all.filter((x) => x !== it);
+    if (type === 'toEn') return { type, title: '¿Cómo se dice en inglés?', line: it.w, options: opts(it.tr, others.map((x) => x.tr), []), answer: it.tr };
+    if (type === 'toEs') return { type, title: '¿Qué significa esta frase?', line: it.tr, options: opts(it.w, others.map((x) => x.w), []), answer: it.w };
+    if (type === 'fill') {
+      const words = it.tr.split(/\s+/).map((w) => w.replace(/[^A-Za-z']/g, '')).filter((w) => w.length > 3);
+      if (!words.length) return null;
+      const w = words.sort((a, b) => b.length - a.length)[0];
+      const pool = others.flatMap((x) => x.tr.split(/\s+/).map((y) => y.replace(/[^A-Za-z']/g, '').toLowerCase())).filter((y) => y.length > 3 && y !== w.toLowerCase());
+      return { type, title: 'Completa en inglés', line: it.tr.replace(new RegExp(`\\b${escRe(w)}\\b`), '_____'), sub: it.w, options: opts(w.toLowerCase(), [...new Set(pool)], EN_FILL), answer: w.toLowerCase() };
+    }
+  }
+  const phraseAny = (types, it, all) => { for (const t of types) { const e = phraseEx(t, it, all); if (e) return e; } return phraseEx('toEn', it, all); };
+  function phraseSteps(les, all) {
+    const s = les.map((it) => ({ type: 'intro', it }));
+    les.forEach((it) => s.push(phraseEx('toEn', it, all)));
+    shuffle(les.map((it, k) => phraseAny(k % 2 ? ['fill', 'toEs'] : ['toEs', 'fill'], it, all))).forEach((x) => s.push(x));
+    return s;
+  }
+  const phraseExam = (all) => shuffle([...all]).slice(0, 10).map((it, k) => phraseAny([['toEn', 'toEs', 'fill'][k % 3]], it, all));
+  function renderPhrases(el, P) {
+    const C = makePhraseCourse(P);
+    el.innerHTML = C.items.length ? `<p class="small" style="margin:4px 4px 14px">Frases de la canción y cómo se dicen en inglés.</p>` + C.items.map((it) => `<div class="card"><p class="es" style="margin:0 0 6px">${esc(it.w)}</p><b style="font-size:19px">${esc(it.tr)}</b></div>`).join('')
+      : '<p class="msg">Todavía no tengo la traducción de esta canción.</p>';
+  }
+
+  function renderCourse(el, L, trackId, trLines, phrase) {
+    const C = phrase ? makePhraseCourse(phrase) : makeCourse(L);
+    const stepsFor = (k) => (phrase ? phraseSteps(C.lessons[k], C.items) : lessonSteps(C.lessons[k], C.items, trLines));
+    const examFor = () => (phrase ? phraseExam(C.items) : examSteps(C.items, trLines));
+    if (!C.items.length) { el.innerHTML = '<p class="msg">No hay suficientes palabras para preparar lecciones.</p>'; return; }
+    const P = getProg(trackId);
+    const allDone = C.lessons.every((_, k) => P.done.includes(k));
+    const firstOpen = C.lessons.findIndex((_, k) => !P.done.includes(k));
+    let h = `<div class="xp"><span>⭐ <b>${P.xp}</b> XP</span><span>✅ ${P.done.length}/${C.lessons.length} lecciones</span>${P.exam ? `<span>🏆 ${P.exam}/10</span>` : ''}</div><div class="path">`;
+    C.lessons.forEach((les, k) => {
+      const st = P.done.includes(k) ? 'done' : k === firstOpen ? 'now' : 'locked';
+      h += `<div class="node ${st}"><button class="bubble" data-l="${k}" ${st === 'locked' ? 'disabled aria-disabled="true"' : ''} aria-label="Lección ${k + 1}">${st === 'done' ? '✓' : st === 'now' ? '★' : '🔒'}</button>
+        <span class="nlabel">Lección ${k + 1}</span><span class="nsub">${esc(les.map((x) => x.short || x.w).join(' · '))}</span></div>`;
+    });
+    h += `<div class="node exam ${allDone ? 'open' : ''} ${P.exam >= 8 ? 'passed' : ''}"><button class="bubble" data-exam="1" ${allDone ? '' : 'disabled'} aria-label="Examen final">${allDone ? '🏆' : '🔒'}</button>
+      <span class="nlabel">Examen final</span><span class="nsub">${allDone ? '10 preguntas. Apruebas con 8.' : 'Termina las lecciones para desbloquearlo'}</span></div></div>`;
+    el.innerHTML = h;
+    el.querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => {
+      const k = +b.dataset.l;
+      run(el, stepsFor(k), false, (pct) => {
+        const p = getProg(trackId); if (!p.done.includes(k)) p.done.push(k); p.xp += 10 + Math.round(pct / 10); LSset(progKey(trackId), p);
+        return { emoji: '🎉', title: '¡Lección completada!', score: pct + '%', sub: `Aciertos a la primera · +${10 + Math.round(pct / 10)} XP` };
+      }, () => renderCourse(el, L, trackId, trLines, phrase));
+    }));
+    const ex = el.querySelector('[data-exam]');
+    if (ex) ex.onclick = () => run(el, examFor(), true, (pct, ok, total) => {
+      const p = getProg(trackId); const nota = Math.round((ok / total) * 10); p.exam = Math.max(p.exam, nota); if (nota >= 8) p.xp += 30; LSset(progKey(trackId), p);
+      return nota >= 8 ? { emoji: '🏆', title: '¡Aprobado!', score: `${nota}/10`, sub: (phrase ? 'Ya sabes decir las frases de esta canción en inglés.' : 'Has aprendido el vocabulario de esta canción.') + ' +30 XP' }
+        : { emoji: '📚', title: 'Casi…', score: `${nota}/10`, sub: 'Repasa las lecciones y vuelve a intentarlo. Necesitas 8.' };
+    }, () => renderCourse(el, L, trackId, trLines, phrase));
+  }
+
+  // Ejecuta una lección o el examen: elegir → Comprobar → Continuar; en las lecciones los fallos se repiten al final
+  function run(el, steps, exam, onFinish, onExit) {
+    const queue = steps.filter(Boolean);
+    let i = 0, ok = 0, answered = 0;
+    const firstTry = new Set();
+    const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
+    const draw = () => {
+      el.scrollTop = 0;
+      if (i >= queue.length) return finish();
+      const s = queue[i], pct = Math.round((i / queue.length) * 100);
+      let h = `<div class="lsn"><div class="lsn-top"><button class="icon pill" id="lx" aria-label="Salir">✕</button><div class="pbar"><div style="width:${pct}%"></div></div></div>`;
+      if (s.type === 'intro') {
+        const it = s.it;
+        h += `<p class="tlabel">Nueva ${it.kind === 'Frase' ? 'frase' : it.kind === 'Jerga' ? 'expresión de jerga' : it.kind === 'Phrasal verb' ? 'expresión' : 'palabra'}</p>
+          <div class="newword"><span class="chip" style="align-self:flex-start">${esc(it.kind)}</span>${it.kind === 'Frase' ? `<p class="qline" style="margin:4px 0">${esc(it.w)}</p><p class="tlabel" style="margin:6px 0 0">En inglés:</p><b class="qbig" style="font-size:25px;line-height:1.25">${esc(it.tr)}</b>` : `<b class="qbig">${esc(it.w)}</b>
+          <p class="es">${esc(it.tr)}</p>`}${it.note ? `<p class="alts">= ${esc(it.note)}</p>` : ''}
+          ${it.lineEn ? `<p class="ctx">«${mark(it.lineEn, it.w)}»${it.lineEs ? `<br><span>→ «${esc(it.lineEs)}»</span>` : ''}</p>` : ''}</div>
+          <div class="lsn-foot"><button class="big" id="go">Continuar</button></div></div>`;
+        el.innerHTML = h;
+        el.querySelector('#go').onclick = () => { i++; draw(); };
+      } else {
+        h += `<p class="qtitle">${esc(s.title)}</p>${s.big ? `<b class="qbig">${esc(s.big)}</b>` : ''}
+          ${s.line ? `<p class="qline">${s.mark ? mark(s.line, s.mark) : esc(s.line)}</p>` : ''}${s.sub && s.type === 'fill' ? `<p class="qsub">Pista: «${esc(s.sub)}»</p>` : ''}
+          <div class="opts">${s.options.map((o, k) => `<button class="opt" data-k="${k}">${esc(o)}</button>`).join('')}</div>
+          <div class="lsn-foot" id="foot"><button class="big" id="chk" disabled>Comprobar</button></div></div>`;
+        el.innerHTML = h;
+        let pick = null;
+        el.querySelectorAll('.opt').forEach((b) => (b.onclick = () => {
+          if (el.querySelector('#chk')?.dataset.done) return;
+          el.querySelectorAll('.opt').forEach((x) => x.classList.remove('sel'));
+          b.classList.add('sel'); pick = s.options[+b.dataset.k]; el.querySelector('#chk').disabled = false;
+        }));
+        el.querySelector('#chk').onclick = function () {
+          if (this.dataset.done) { i++; draw(); return; }
+          this.dataset.done = '1';
+          const good = pick === s.answer;
+          answered++;
+          if (!firstTry.has(s)) { firstTry.add(s); if (good) ok++; }
+          el.querySelectorAll('.opt').forEach((x) => { const v = s.options[+x.dataset.k]; if (v === s.answer) x.classList.add('ok'); else if (x.classList.contains('sel')) x.classList.add('bad'); });
+          if (!good && !exam) queue.push(s);
+          buzz(good ? 15 : [30, 40, 30]);
+          this.insertAdjacentHTML('beforebegin', good ? '<div class="fb ok"><b>¡Correcto! 🎉</b></div>' : `<div class="fb bad"><b>Respuesta correcta:</b>${esc(s.answer)}</div>`);
+          this.textContent = 'Continuar';
+        };
+      }
+      el.querySelector('#lx').onclick = onExit;
+    };
+    const finish = () => {
+      const total = firstTry.size || 1, pct = Math.round((ok / total) * 100);
+      const r = onFinish(pct, ok, total);
+      el.innerHTML = `<div class="result"><div class="emoji">${r.emoji}</div><p class="qtitle">${r.title}</p><p class="score">${r.score}</p><p class="qsub">${esc(r.sub)}</p><button class="big" id="fin">Continuar</button></div>`;
+      el.querySelector('#fin').onclick = onExit;
+    };
+    draw();
+  }
+
+  window.Learn = { build, analyze, renderVocab, renderExpr, renderQuiz, renderCourse, makeCourse, renderPhrases };
 })();
