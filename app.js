@@ -14,12 +14,12 @@ const API = 'https://api.spotify.com/v1';
 
 /* ---------- utilidades ---------- */
 let toastTimer;
-function toast(msg, ms = 4200) {
+function toast(msg, ms = 4500) {
   const t = $('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function show(id) { for (const s of ['setup', 'login', 'player']) $(s).hidden = s !== id; }
 
 /* ---------- autenticación PKCE ---------- */
@@ -30,8 +30,8 @@ async function login() {
   const verifier = randomStr(64);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = randomStr(16);
-  sessionStorage.setItem('lv_verifier', verifier);
-  sessionStorage.setItem('lv_state', state);
+  localStorage.setItem('lv_verifier', verifier);
+  localStorage.setItem('lv_state', state);
   const p = new URLSearchParams({ client_id: LS.get('cid'), response_type: 'code', redirect_uri: REDIRECT,
     code_challenge_method: 'S256', code_challenge: challenge, scope: SCOPES, state });
   location.href = 'https://accounts.spotify.com/authorize?' + p;
@@ -52,9 +52,9 @@ async function handleRedirect() {
   if (!q.has('code') && !q.has('error')) return;
   history.replaceState(null, '', REDIRECT);
   if (q.get('error')) { toast('Spotify canceló el inicio de sesión: ' + q.get('error')); return; }
-  if (q.get('state') !== sessionStorage.getItem('lv_state')) { toast('Inicio de sesión no válido, prueba otra vez.'); return; }
+  if (q.get('state') !== localStorage.getItem('lv_state')) { toast('Inicio de sesión no válido, prueba otra vez.'); return; }
   try {
-    await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT, code_verifier: sessionStorage.getItem('lv_verifier') });
+    await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT, code_verifier: localStorage.getItem('lv_verifier') });
   } catch (e) { toast('No se pudo conectar: ' + e.message + '. Revisa el Redirect URI y que tu email esté en User Management.', 9000); }
 }
 
@@ -75,69 +75,104 @@ async function api(path, opts = {}, retry = true) {
   if (r.status === 204 || r.status === 202) return null;
   const text = await r.text();
   let j = null; try { j = text ? JSON.parse(text) : null; } catch {}
-  if (!r.ok) { const e = new Error(j?.error?.message || 'Error ' + r.status); e.status = r.status; e.reason = j?.error?.reason; e.retryAfter = +r.headers.get('Retry-After') || 0; throw e; }
+  if (!r.ok) {
+    const e = new Error(j?.error?.message || text.slice(0, 120) || 'Error ' + r.status);
+    e.status = r.status; e.reason = j?.error?.reason; e.retryAfter = +r.headers.get('Retry-After') || 0; throw e;
+  }
   return j;
 }
 
-/* ---------- estado del reproductor ---------- */
-const S = { track: null, playing: false, progress: 0, stamp: 0, duration: 1, volume: null, volLock: 0, lyrics: null, trans: null, cur: -1, follow: false };
+/* ---------- reloj de la canción (suavizado, sin saltos) ---------- */
+const S = { track: null, playing: false, progress: 0, stamp: 0, duration: 1, deviceId: null, volLock: 0, cmdUntil: 0,
+  lyrics: null, plain: null, trans: null, cur: -1, view: 'now', lineEls: null, lastY: null };
 const offset = () => LS.get('offset', 0);
-const position = () => S.progress + (S.playing ? performance.now() - S.stamp : 0) + offset();
+const rawPos = () => S.progress + (S.playing ? performance.now() - S.stamp : 0);
+const position = () => rawPos() + offset();
+function setClock(p, playing) { S.progress = Math.max(0, p); S.stamp = performance.now(); S.playing = playing; }
 
 let pollTimer, failCount = 0;
 async function poll() {
   clearTimeout(pollTimer);
   let wait = document.hidden ? 8000 : 2000;
   try {
+    const t0 = performance.now();
     const p = await api('/me/player');
     failCount = 0;
-    applyPlayer(p);
+    applyPlayer(p, performance.now() - t0);
   } catch (e) {
     if (e.message === 'sin sesión') return;
     failCount++;
     if (e.status === 429) wait = Math.max(5000, e.retryAfter * 1000);
-    else if (e.status === 403 && failCount === 1) toast('Spotify ha bloqueado la lectura: ' + e.message + '. Comprueba que tu email está en User Management de tu app.', 9000);
+    else if (e.status === 403 && failCount === 1) reportErr('leer lo que suena', e);
     else if (failCount === 3) toast('Sin conexión con Spotify. Reintentando…');
     wait = Math.min(30000, wait * Math.min(failCount, 5));
   }
   pollTimer = setTimeout(poll, wait);
 }
 
-function applyPlayer(p) {
+function applyPlayer(p, rtt) {
   const item = p && p.item;
   if (!item) { setIdle(true); return; }
   setIdle(false);
-  S.playing = !!p.is_playing;
-  S.progress = p.progress_ms || 0;
-  S.stamp = performance.now();
-  S.duration = item.duration_ms || 1;
-  $('play').textContent = S.playing ? '⏸' : '▶';
-  $('play').setAttribute('aria-label', S.playing ? 'Pausar' : 'Reproducir');
   const dev = p.device || {};
+  S.deviceId = dev.id || S.deviceId;
+  S.duration = item.duration_ms || 1;
+  const serverPlaying = !!p.is_playing;
+  const serverPos = (p.progress_ms || 0) + (serverPlaying ? Math.min(rtt, 1500) / 2 : 0);
+  const newTrack = !S.track || S.track.id !== item.id;
+  const recentCmd = Date.now() < S.cmdUntil;
+  if (newTrack) setClock(serverPos, serverPlaying);
+  else if (recentCmd) { /* acabamos de pulsar un botón: respetamos lo que muestra la app un momento */ }
+  else if (serverPlaying !== S.playing) setClock(serverPos, serverPlaying);
+  else {
+    const drift = serverPos - rawPos();
+    if (Math.abs(drift) > 1800) setClock(serverPos, serverPlaying);           // salto (has movido la barra en Spotify)
+    else setClock(rawPos() + drift * 0.25, serverPlaying);                   // corrección suave
+  }
+  updatePlayBtn();
   if (Date.now() > S.volLock && dev.volume_percent != null) { $('vol').value = dev.volume_percent; $('volVal').textContent = dev.volume_percent; }
   $('vol').disabled = dev.supports_volume === false;
-  if (!S.track || S.track.id !== item.id) newTrack(item);
+  if (newTrack) newSong(item);
+}
+
+function updatePlayBtn() {
+  $('play').textContent = S.playing ? '⏸' : '▶';
+  $('play').setAttribute('aria-label', S.playing ? 'Pausar' : 'Reproducir');
 }
 
 function setIdle(on) {
   $('idle').hidden = !on;
-  $('controls').hidden = on;
-  if (on) { $('now').hidden = true; $('follow').hidden = true; S.track = null; S.playing = false; }
-  else { $('now').hidden = S.follow; $('follow').hidden = !S.follow; }
+  $('controls').hidden = on || S.view === 'learn';
+  if (on) { for (const v of ['now', 'follow', 'learn']) $(v).hidden = true; S.track = null; S.playing = false; }
+  else setView(S.view);
 }
 
-function newTrack(item) {
-  const artists = (item.artists || item.show && [item.show] || []).map((a) => a.name).join(', ');
+function setView(v) {
+  S.view = v;
+  $('now').hidden = v !== 'now'; $('follow').hidden = v !== 'follow'; $('learn').hidden = v !== 'learn';
+  document.body.classList.toggle('following', v === 'follow');
+  document.body.classList.toggle('learning', v === 'learn');
+  $('controls').hidden = !S.track || v === 'learn';
+  if (v === 'follow') {
+    S.cur = -1; layoutLyrics(true);
+    try { navigator.wakeLock?.request('screen').then((l) => (S.wake = l)).catch(() => {}); } catch {}
+  } else { S.wake?.release?.(); S.wake = null; }
+  if (v === 'learn') openLearn();
+}
+
+function newSong(item) {
+  const artists = (item.artists || (item.show ? [item.show] : [])).map((a) => a.name).join(', ');
   const img = (item.album?.images || item.images || [])[0]?.url || '';
   S.track = { id: item.id, name: item.name, artist: artists, mainArtist: item.artists?.[0]?.name || artists, album: item.album?.name || '', img, dur: item.duration_ms };
-  S.lyrics = null; S.trans = null; S.cur = -1;
-  $('title').textContent = $('ftitle').textContent = item.name;
+  S.lyrics = null; S.plain = null; S.trans = null; S.cur = -1; S.lesson = null;
+  $('title').textContent = $('ftitle').textContent = $('ltitle').textContent = item.name;
   $('artist').textContent = $('fartist').textContent = artists;
   $('cover').src = $('fcover').src = img;
   $('tDur').textContent = fmt(item.duration_ms);
   tint(img);
   renderLyricsMsg('Buscando la letra…');
   $('tNow').textContent = ''; $('tNext').textContent = '';
+  if (S.view === 'learn') setView('now');
   loadLyrics(S.track);
 }
 
@@ -151,7 +186,7 @@ function tint(url) {
       const x = c.getContext('2d'); x.drawImage(im, 0, 0, 16, 16);
       const d = x.getImageData(0, 0, 16, 16).data; let r = 0, g = 0, b = 0;
       for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
-      const n = d.length / 4, k = 0.55;
+      const n = d.length / 4, k = 0.5;
       document.documentElement.style.setProperty('--a1', `rgb(${(r / n) * k | 0},${(g / n) * k | 0},${(b / n) * k | 0})`);
     } catch {}
   };
@@ -159,40 +194,56 @@ function tint(url) {
 }
 
 /* ---------- controles ---------- */
-async function control(fn, optimistic) {
+function reportErr(what, e) {
+  let msg;
+  if (e.status === 403 && e.reason === 'PREMIUM_REQUIRED') msg = `Spotify dice que para ${what} hace falta Premium en la cuenta conectada.`;
+  else if (e.status === 403) msg = `Spotify no deja ${what} desde esta app (${e.message}). Puede ser una limitación de las apps en modo desarrollo.`;
+  else if (e.status === 404) msg = 'No hay ningún Spotify activo. Abre Spotify y dale a play una vez.';
+  else if (e.status === 429) msg = 'Spotify pide ir más despacio. Espera unos segundos.';
+  else msg = `No se pudo ${what}: ${e.message}`;
+  toast(msg, 8000);
+  LS.set('lastErr', `${new Date().toLocaleTimeString()} · ${what}: ${e.status || ''} ${e.reason || ''} ${e.message}`);
+  $('openSp').hidden = false;
+}
+
+const dev = () => (S.deviceId ? 'device_id=' + encodeURIComponent(S.deviceId) : '');
+async function control(what, run, optimistic, revert) {
   optimistic?.();
-  try { await fn(); setTimeout(poll, 350); }
+  S.cmdUntil = Date.now() + 2500;
+  try { await run(); $('openSp').hidden = true; setTimeout(poll, 700); }
   catch (e) {
-    if (e.status === 403) toast(e.reason === 'PREMIUM_REQUIRED' ? 'Los controles necesitan Spotify Premium.' : 'Spotify no permite esta acción ahora: ' + e.message);
-    else if (e.status === 404) toast('No hay ningún dispositivo de Spotify activo. Abre Spotify y dale a play.');
-    else toast('No se pudo: ' + e.message);
-    setTimeout(poll, 300);
+    revert?.(); S.cmdUntil = 0; reportErr(what, e);
+    if (e.status === 404 && S.deviceId) {   // reintento sin forzar el dispositivo
+      try { await run(true); toast('Hecho'); } catch {}
+    }
+    setTimeout(poll, 400);
   }
 }
+
 function bindControls() {
-  $('play').onclick = () => control(() => api(S.playing ? '/me/player/pause' : '/me/player/play', { method: 'PUT' }), () => {
-    S.progress = position() - offset(); S.stamp = performance.now(); S.playing = !S.playing; $('play').textContent = S.playing ? '⏸' : '▶';
-  });
-  $('next').onclick = () => control(() => api('/me/player/next', { method: 'POST' }));
-  $('prev').onclick = () => control(() => api('/me/player/previous', { method: 'POST' }));
+  $('play').onclick = () => {
+    const was = S.playing, pos = rawPos();
+    control(was ? 'pausar' : 'reproducir',
+      (noDev) => api(`/me/player/${was ? 'pause' : 'play'}${!noDev && dev() ? '?' + dev() : ''}`, { method: 'PUT' }),
+      () => { setClock(pos, !was); updatePlayBtn(); if (navigator.vibrate) navigator.vibrate(10); },
+      () => { setClock(pos, was); updatePlayBtn(); });
+  };
+  $('next').onclick = () => control('pasar a la siguiente', (noDev) => api('/me/player/next' + (!noDev && dev() ? '?' + dev() : ''), { method: 'POST' }));
+  $('prev').onclick = () => control('volver a la anterior', (noDev) => api('/me/player/previous' + (!noDev && dev() ? '?' + dev() : ''), { method: 'POST' }));
   let volT, volWarned = false;
   $('vol').oninput = () => {
     $('volVal').textContent = $('vol').value; S.volLock = Date.now() + 4000;
     clearTimeout(volT);
     volT = setTimeout(async () => {
-      try { await api('/me/player/volume?volume_percent=' + $('vol').value, { method: 'PUT' }); }
-      catch (e) {
-        if (!volWarned) { volWarned = true; toast(e.status === 403 ? 'Spotify no deja cambiar el volumen de este aparato desde fuera (pasa con el iPhone). Usa los botones laterales.' : 'No se pudo cambiar el volumen: ' + e.message, 8000); }
-      }
+      try { await api('/me/player/volume?volume_percent=' + $('vol').value + (dev() ? '&' + dev() : ''), { method: 'PUT' }); }
+      catch (e) { if (!volWarned) { volWarned = true; toast(e.status === 403 ? 'Spotify no deja cambiar el volumen de este aparato desde fuera (pasa con el iPhone). Usa los botones laterales.' : 'No se pudo cambiar el volumen: ' + e.message, 8000); } }
     }, 250);
   };
-  $('followBtn').onclick = () => setFollow(true);
-  $('closeFollow').onclick = () => setFollow(false);
-}
-function setFollow(on) {
-  S.follow = on; $('now').hidden = on; $('follow').hidden = !on; S.cur = -1;
-  if (on) { layoutLyrics(true); try { navigator.wakeLock?.request('screen').then((l) => (S.wake = l)).catch(() => {}); } catch {} }
-  else { S.wake?.release?.(); S.wake = null; }
+  $('followBtn').onclick = () => setView('follow');
+  $('closeFollow').onclick = () => setView('now');
+  $('learnBtn').onclick = $('learnBtn2').onclick = () => setView('learn');
+  $('closeLearn').onclick = () => setView('now');
+  document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => { document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('on', x === t)); renderLearnTab(t.dataset.tab); }));
 }
 
 /* ---------- letras (LRCLIB) ---------- */
@@ -234,17 +285,17 @@ function parseLRC(txt) {
     for (const m of tags) lines.push({ t: (+m[1] * 60 + parseFloat(m[2].replace(':', '.'))) * 1000, text });
   }
   lines.sort((a, b) => a.t - b.t);
-  // reparto de tiempo por palabra según su longitud
-  lines.forEach((l, i) => {
-    const next = lines[i + 1]?.t ?? l.t + 6000;
+  // quitar líneas vacías seguidas (dejan huecos raros)
+  const out = lines.filter((l, i) => l.text || !lines[i - 1] || lines[i - 1].text);
+  out.forEach((l, i) => {
+    const next = out[i + 1]?.t ?? l.t + 6000;
     const words = l.text ? l.text.split(/\s+/) : [];
-    const span = Math.min(next - l.t, Math.max(1200, words.join('').length * 75 + words.length * 140));
+    const span = Math.min(next - l.t, Math.max(1200, words.join('').length * 80 + words.length * 150));
     const weights = words.map((w) => w.length + 2), total = weights.reduce((a, b) => a + b, 0) || 1;
     let acc = 0;
-    l.end = l.t + span;
     l.words = words.map((w, k) => { const s = l.t + (acc / total) * span; acc += weights[k]; return { w, s, e: l.t + (acc / total) * span }; });
   });
-  return lines;
+  return out;
 }
 
 async function loadLyrics(t) {
@@ -254,8 +305,8 @@ async function loadLyrics(t) {
   if (!data) { renderLyricsMsg('No he encontrado la letra de esta canción.'); return; }
   if (data.instrumental) { renderLyricsMsg('♪ Canción instrumental ♪'); return; }
   if (!data.synced) {
-    S.lyrics = null;
-    $('lyrics').innerHTML = '<div class="inner plain">' + data.plain.split('\n').map((l) => `<p class="line">${esc(l) || '&nbsp;'}</p>`).join('') + '</div><p class="small" style="text-align:center">Letra sin sincronizar</p>';
+    S.lyrics = null; S.plain = data.plain.split('\n');
+    $('lyrics').innerHTML = '<div class="inner plain">' + S.plain.map((l) => `<p class="line">${esc(l) || '&nbsp;'}</p>`).join('') + '</div><p class="small" style="text-align:center">Letra sin sincronizar</p>';
     $('lyrics').classList.add('scroll');
     return;
   }
@@ -264,26 +315,29 @@ async function loadLyrics(t) {
   translateLyrics(t);
 }
 
-function renderLyricsMsg(msg) { S.lyrics = null; $('lyrics').classList.remove('scroll'); $('lyrics').innerHTML = `<p class="msg">${esc(msg)}</p>`; }
+function renderLyricsMsg(msg) { S.lyrics = null; S.lineEls = null; $('lyrics').classList.remove('scroll'); $('lyrics').innerHTML = `<p class="msg">${esc(msg)}</p>`; }
 
 function renderLyrics() {
   $('lyrics').classList.remove('scroll');
   const html = S.lyrics.map((l, i) => `<p class="line" data-i="${i}">${l.words.length ? l.words.map((w) => `<span class="w">${esc(w.w)}</span>`).join(' ') : '<span class="dots">♪ ♪ ♪</span>'}</p>`).join('');
   $('lyrics').innerHTML = `<div class="inner">${html}</div>`;
   S.lineEls = [...$('lyrics').querySelectorAll('.line')];
-  S.cur = -1;
+  S.cur = -1; S.lastY = null;
   layoutLyrics(true);
 }
 
-function layoutLyrics(force) {
-  if (!S.lyrics || !S.lineEls) return;
-  const i = Math.max(0, S.cur);
-  const el = S.lineEls[i]; if (!el) return;
-  const box = $('lyrics').clientHeight;
+// coloca la línea actual a ~38 % de la altura; solo se mueve cuando cambia de línea
+function layoutLyrics(instant) {
+  if (!S.lyrics || !S.lineEls || $('follow').hidden) return;
+  const el = S.lineEls[Math.max(0, S.cur)]; if (!el) return;
+  const box = $('lyrics').clientHeight; if (!box) return;
   const inner = $('lyrics').firstElementChild;
-  if (force) inner.style.transition = 'none';
-  inner.style.transform = `translateY(${Math.round(box * 0.38 - el.offsetTop - el.offsetHeight / 2)}px)`;
-  if (force) requestAnimationFrame(() => (inner.style.transition = ''));
+  const y = Math.round(box * 0.38 - el.offsetTop - el.offsetHeight / 2);
+  if (y === S.lastY) return;
+  S.lastY = y;
+  if (instant) inner.style.transition = 'none';
+  inner.style.transform = `translateY(${y}px)`;
+  if (instant) { void inner.offsetHeight; inner.style.transition = ''; }
 }
 
 /* ---------- traducción ---------- */
@@ -340,25 +394,58 @@ async function translateLyrics(t) {
   if (tr.lang === 'es') $('tNow').textContent = 'La canción ya está en castellano.';
 }
 
+/* ---------- aprender ---------- */
+async function openLearn() {
+  const body = $('lbody');
+  if (!S.track) return;
+  const lines = S.lyrics ? S.lyrics.map((l) => l.text) : S.plain;
+  if (!lines) { body.innerHTML = '<p class="msg">Todavía no tengo la letra de esta canción.</p>'; return; }
+  if (S.trans?.lang === 'es') { body.innerHTML = '<p class="msg">Esta canción ya está en castellano 🙂 Pon una en inglés para aprender.</p>'; return; }
+  if (S.lesson && S.lesson.id === S.track.id) { renderLearnTab(currentTab()); return; }
+  body.innerHTML = '<div class="spin"></div><p class="msg" id="lprog" style="padding-top:0">Preparando la lección…</p>';
+  const id = S.track.id;
+  let trLines = S.trans?.lines;
+  if (!trLines && S.lyrics) { try { trLines = (await translateLines(lines)).out; } catch {} }
+  const lesson = await Learn.build(S.track, lines, trLines, (d, n) => { const p = $('lprog'); if (p) p.textContent = `Preparando la lección… ${d}/${n} palabras`; });
+  if (!S.track || S.track.id !== id) return;
+  S.lesson = { id, ...lesson };
+  renderLearnTab(currentTab());
+}
+const currentTab = () => document.querySelector('.tab.on')?.dataset.tab || 'vocab';
+function renderLearnTab(tab) {
+  if (!S.lesson) return;
+  const el = $('lbody'); el.scrollTop = 0;
+  if (tab === 'expr') Learn.renderExpr(el, S.lesson);
+  else if (tab === 'quiz') Learn.renderQuiz(el, S.lesson);
+  else Learn.renderVocab(el, S.lesson);
+}
+
 /* ---------- bucle de animación ---------- */
+function currentLine(pos) {
+  const L = S.lyrics;
+  let lo = 0, hi = L.length - 1, i = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (L[m].t <= pos) { i = m; lo = m + 1; } else hi = m - 1; }
+  // histéresis: no volver a la línea anterior por un pequeño desajuste del reloj
+  if (S.cur >= 0 && i < S.cur && pos > L[S.cur].t - 900) i = S.cur;
+  return i;
+}
+
 function frame() {
   requestAnimationFrame(frame);
   if (!S.track) return;
-  const pos = position();
-  const pct = Math.min(100, (pos - offset()) / S.duration * 100) + '%';
+  const pos = position(), real = rawPos();
+  const pct = Math.min(100, (real / S.duration) * 100) + '%';
   $('prog').style.width = $('fprog').style.width = pct;
-  $('tCur').textContent = fmt(pos - offset());
-  if (!S.lyrics || !S.follow) return;
-  // línea actual
-  let i = S.lyrics.length - 1;
-  while (i >= 0 && S.lyrics[i].t > pos) i--;
+  $('tCur').textContent = fmt(real);
+  if (!S.lyrics || !S.lineEls || S.view !== 'follow') return;
+  const i = currentLine(pos);
   if (i !== S.cur) {
     const prev = S.cur; S.cur = i;
-    S.lineEls.forEach((el, k) => { el.classList.toggle('cur', k === i); el.classList.toggle('past', k < i); });
-    if (prev >= 0 && S.lineEls[prev]) S.lineEls[prev].querySelectorAll('.w').forEach((w) => w.style.removeProperty('--p'));
-    layoutLyrics(Math.abs(i - prev) > 3);
+    if (prev >= 0 && S.lineEls[prev]) { S.lineEls[prev].classList.remove('cur'); S.lineEls[prev].classList.add('past'); }
+    if (i >= 0) { S.lineEls[i].classList.add('cur'); S.lineEls[i].classList.remove('past'); }
+    if (prev === -1 || Math.abs(i - prev) > 1) S.lineEls.forEach((el, k) => { el.classList.toggle('past', k < i); el.classList.toggle('cur', k === i); });
+    layoutLyrics(prev === -1 || Math.abs(i - prev) > 3);
   }
-  // relleno palabra a palabra
   if (i >= 0) {
     const l = S.lyrics[i], spans = S.lineEls[i].children;
     for (let k = 0; k < l.words.length; k++) {
@@ -367,7 +454,6 @@ function frame() {
       spans[k].style.setProperty('--p', p.toFixed(1) + '%');
     }
   }
-  // traducción
   if (S.trans && S.trans.lang !== 'es' && S.transShown !== i) {
     S.transShown = i;
     const find = (from) => { for (let k = from; k < S.lyrics.length; k++) if (S.trans.lines[k]) return S.trans.lines[k]; return ''; };
@@ -378,17 +464,23 @@ function frame() {
 
 /* ---------- menú ---------- */
 function bindMenu() {
-  const fs = LS.get('fs', 30); document.documentElement.style.setProperty('--fs', fs + 'px'); $('fsize').value = fs;
+  const root = document.documentElement.style;
+  const fs = LS.get('fs2', 42), ts = LS.get('ts', 27);
+  root.setProperty('--fs', fs + 'px'); root.setProperty('--tfs', ts + 'px');
+  $('fsize').value = fs; $('tsize').value = ts;
   const showOff = () => ($('offVal').textContent = (offset() / 1000).toFixed(2).replace('.', ',') + ' s');
   showOff();
-  $('menuBtn').onclick = () => $('menu').showModal();
+  $('menuBtn').onclick = () => { $('lastErr').textContent = LS.get('lastErr') ? 'Último aviso de Spotify: ' + LS.get('lastErr') : ''; $('menu').showModal(); };
   $('closeMenu').onclick = () => $('menu').close();
   $('offMinus').onclick = () => { LS.set('offset', offset() - 250); showOff(); };
   $('offPlus').onclick = () => { LS.set('offset', offset() + 250); showOff(); };
   $('trOn').checked = LS.get('trOn', true);
   $('trOn').onchange = () => { LS.set('trOn', $('trOn').checked); S.trans = null; $('tNow').textContent = ''; $('tNext').textContent = ''; if (S.track) translateLyrics(S.track); };
-  $('fsize').oninput = () => { LS.set('fs', +$('fsize').value); document.documentElement.style.setProperty('--fs', $('fsize').value + 'px'); layoutLyrics(true); };
+  $('fsize').oninput = () => { LS.set('fs2', +$('fsize').value); root.setProperty('--fs', $('fsize').value + 'px'); S.lastY = null; layoutLyrics(true); };
+  $('tsize').oninput = () => { LS.set('ts', +$('tsize').value); root.setProperty('--tfs', $('tsize').value + 'px'); };
   $('logout').onclick = () => { LS.del('tok'); $('menu').close(); clearTimeout(pollTimer); show('login'); };
+  // tocar el título en modo seguir también abre el menú
+  $('ftitle').onclick = $('menuBtn').onclick;
 }
 
 /* ---------- arranque ---------- */
@@ -403,7 +495,10 @@ async function main() {
   $('loginBtn').onclick = login;
   $('resetCid').onclick = () => { LS.del('cid'); LS.del('tok'); show('setup'); };
   bindControls(); bindMenu();
-  window.addEventListener('resize', () => layoutLyrics(true));
+  // recolocar solo si cambia de verdad el tamaño de la zona de la letra
+  let lastH = 0;
+  new ResizeObserver(() => { const h = $('lyrics').clientHeight; if (Math.abs(h - lastH) > 4) { lastH = h; S.lastY = null; layoutLyrics(true); } }).observe($('lyrics'));
+  document.fonts?.ready?.then(() => { S.lastY = null; layoutLyrics(true); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && LS.get('tok')) poll(); });
 
   if (!LS.get('cid')) { show('setup'); return; }
