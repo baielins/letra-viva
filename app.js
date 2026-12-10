@@ -199,7 +199,7 @@ function tint(url) {
       document.documentElement.style.setProperty('--a1', `rgb(${(r / n) * k | 0},${(g / n) * k | 0},${(b / n) * k | 0})`);
       // fondo liso como la letra de Spotify: el tono de la portada, poco saturado y de luz media
       const [h, sat] = hsl(r / n, g / n, b / n);
-      document.documentElement.style.setProperty('--bgc', sat < 0.06 ? '#73739a' : `hsl(${h | 0} ${Math.round(Math.min(Math.max(sat, 0.18), 0.42) * 100)}% 46%)`);
+      document.documentElement.style.setProperty('--bgc', sat < 0.06 ? '#5b5b78' : `hsl(${h | 0} ${Math.round(Math.min(Math.max(sat * 1.25, 0.32), 0.62) * 100)}% 40%)`);
     } catch {}
   };
   im.src = url;
